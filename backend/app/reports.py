@@ -1,0 +1,233 @@
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import case, func, select, update
+from sqlalchemy.orm import Session
+
+from .accounts import PublicProfile, SessionCookie, signed_in_user
+from .ai.priority_engine import PriorityDecision, Severity, assess_priority
+from .database import SessionLocal
+from .models import EmergencyReport, ReportResponse, User, UserProfile
+
+ReportStatus = Literal["pending", "under_review", "dispatched", "resolved"]
+Category = Literal["medical", "fire", "collapse", "security", "accident", "flood", "wild_animal"]
+ReportText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+def private_response(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+public_router = APIRouter(tags=["emergency reports"], dependencies=[Depends(private_response)])
+office_router = APIRouter(prefix="/office", tags=["office"], dependencies=[Depends(private_response)])
+
+
+class PriorityInput(BaseModel):
+    severity: Severity
+    affected_people: Annotated[int, Field(ge=0, le=1_000_000)]
+    immediate_danger: bool
+
+
+class ReportInput(PriorityInput):
+    category: Category
+    description: ReportText
+    latitude: Annotated[float, Field(ge=-90, le=90)]
+    longitude: Annotated[float, Field(ge=-180, le=180)]
+
+
+class ReportUpdate(BaseModel):
+    status: ReportStatus
+    note: ReportText
+
+
+class ReportSummary(BaseModel):
+    id: int
+    category: Category
+    severity: Severity
+    priority: Severity | None
+    status: ReportStatus
+    created_at: datetime
+    reporter: str
+
+
+class OfficeUser(BaseModel):
+    id: int
+    name: str
+    email: str
+    active: bool
+    created_at: datetime
+
+
+def require_user(session: Session, token: str | None, *roles: str) -> User:
+    user = signed_in_user(session, token)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Please sign in.")
+    if user.role not in roles:
+        raise HTTPException(status_code=403, detail="This action is restricted to the required account role.")
+    return user
+
+
+@public_router.post("/emergencies", status_code=201)
+def submit_report(data: ReportInput, token: SessionCookie = None) -> dict:
+    with SessionLocal.begin() as session:
+        owner = require_user(session, token, "public")
+        decision = assess_priority(data.severity, data.affected_people, data.immediate_danger)
+        report = EmergencyReport(
+            owner_id=owner.id,
+            priority=decision.priority,
+            priority_rule_id=decision.rule_id,
+            priority_reason=decision.reason,
+            **data.model_dump(),
+        )
+        session.add(report)
+        session.flush()
+        return {"id": report.id, "status": report.status}
+
+
+@public_router.post("/ai/priority")
+def preview_priority(data: PriorityInput, token: SessionCookie = None) -> PriorityDecision:
+    with SessionLocal() as session:
+        require_user(session, token, "operator", "admin")
+    return assess_priority(data.severity, data.affected_people, data.immediate_danger)
+
+
+@office_router.get("/overview")
+def overview(token: SessionCookie = None) -> dict:
+    with SessionLocal() as session:
+        require_user(session, token, "admin")
+        reports = dict(session.execute(
+            select(EmergencyReport.status, func.count()).group_by(EmergencyReport.status)
+        ).all())
+        return {
+            "api": "FastAPI",
+            "database": "SQLite",
+            "sqlite_version": session.scalar(select(func.sqlite_version())),
+            "users": session.scalar(select(func.count()).select_from(User).where(User.role == "public")),
+            "reports": sum(reports.values()),
+            "pending": reports.get("pending", 0),
+            "resolved": reports.get("resolved", 0),
+        }
+
+
+@office_router.get("/users")
+def list_users(
+    offset: Annotated[int, Field(ge=0)] = 0,
+    search: Annotated[str, Field(max_length=120)] = "",
+    token: SessionCookie = None,
+) -> dict:
+    with SessionLocal() as session:
+        require_user(session, token, "admin")
+        users = select(User).where(User.role == "public")
+        if search.strip():
+            query = search.strip()
+            users = users.where(User.name.icontains(query, autoescape=True) | User.email.icontains(query, autoescape=True))
+        rows = session.scalars(users.order_by(User.id.desc()).offset(offset).limit(21)).all()
+        return {"items": [OfficeUser.model_validate(user, from_attributes=True) for user in rows[:20]], "more": len(rows) > 20}
+
+
+@office_router.get("/users/{user_id}")
+def user_details(user_id: int, token: SessionCookie = None) -> dict:
+    with SessionLocal() as session:
+        require_user(session, token, "admin")
+        user = session.get(User, user_id)
+        if user is None or user.role != "public":
+            raise HTTPException(status_code=404, detail="User not found.")
+        profile = session.get(UserProfile, user_id)
+        return {
+            "user": OfficeUser.model_validate(user, from_attributes=True),
+            "profile": PublicProfile.model_validate(profile, from_attributes=True) if profile else None,
+        }
+
+
+@office_router.get("/reports")
+def list_reports(
+    status: ReportStatus | None = None,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    token: SessionCookie = None,
+) -> dict:
+    with SessionLocal() as session:
+        require_user(session, token, "admin", "operator")
+        reports = select(
+            EmergencyReport.id, EmergencyReport.category, EmergencyReport.severity, EmergencyReport.status,
+            EmergencyReport.priority, EmergencyReport.created_at, User.name.label("reporter"),
+        ).join(User, EmergencyReport.owner_id == User.id)
+        if status:
+            reports = reports.where(EmergencyReport.status == status)
+        priority_order = case(
+            {"critical": 0, "high": 1, "medium": 2, "low": 3},
+            value=EmergencyReport.priority,
+            else_=4,
+        )
+        rows = session.execute(
+            reports.order_by(priority_order, EmergencyReport.id.desc()).offset(offset).limit(21)
+        ).mappings().all()
+        return {"items": [ReportSummary.model_validate(row) for row in rows[:20]], "more": len(rows) > 20}
+
+
+@office_router.get("/reports/{report_id}")
+def report_details(report_id: int, token: SessionCookie = None) -> dict:
+    with SessionLocal() as session:
+        require_user(session, token, "admin", "operator")
+        report = session.get(EmergencyReport, report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="Report not found.")
+        owner = session.get(User, report.owner_id)
+        profile = session.get(UserProfile, report.owner_id)
+        history = session.execute(
+            select(ReportResponse.id, ReportResponse.status, ReportResponse.note, ReportResponse.created_at, User.name.label("author"))
+            .join(User, ReportResponse.admin_id == User.id)
+            .where(ReportResponse.report_id == report_id)
+            .order_by(ReportResponse.id.desc())
+        ).mappings().all()
+        return {
+            "id": report.id,
+            "category": report.category,
+            "severity": report.severity,
+            "description": report.description,
+            "affected_people": report.affected_people,
+            "immediate_danger": report.immediate_danger,
+            "latitude": report.latitude,
+            "longitude": report.longitude,
+            "status": report.status,
+            "priority": report.priority,
+            "priority_reason": report.priority_reason,
+            "priority_rule_id": report.priority_rule_id,
+            "created_at": report.created_at,
+            "reporter": OfficeUser.model_validate(owner, from_attributes=True),
+            "reporter_phone": profile.phone if profile else None,
+            "responses": [dict(row) for row in history],
+        }
+
+
+transitions = {
+    "pending": {"pending", "under_review"},
+    "under_review": {"under_review", "dispatched", "resolved"},
+    "dispatched": {"dispatched", "resolved"},
+    "resolved": {"resolved"},
+}
+
+
+@office_router.post("/reports/{report_id}/responses", status_code=201)
+def respond(report_id: int, data: ReportUpdate, token: SessionCookie = None) -> dict:
+    with SessionLocal.begin() as session:
+        reviewer = require_user(session, token, "admin", "operator")
+        report = session.get(EmergencyReport, report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="Report not found.")
+        if data.status not in transitions[report.status]:
+            raise HTTPException(status_code=409, detail="That status is unavailable for this report.")
+        if reviewer.role == "operator" and data.status != report.status and data.status != "under_review":
+            raise HTTPException(status_code=403, detail="Operator accounts can move reports into review.")
+        changed = session.execute(
+            update(EmergencyReport)
+            .where(EmergencyReport.id == report.id, EmergencyReport.status == report.status)
+            .values(status=data.status)
+        )
+        if changed.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Another reviewer updated this report. Refresh and try again.")
+        response = ReportResponse(report_id=report.id, admin_id=reviewer.id, status=data.status, note=data.note)
+        session.add(response)
+        session.flush()
+        return {"id": response.id, "status": data.status}
