@@ -7,6 +7,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .accounts import router as accounts_router
+from .facilities import router as facilities_router
+from .fleet import router as fleet_router
+from .road_tiles import router as road_router
 from .reports import office_router, public_router
 
 local_frontend_origins = [
@@ -21,10 +24,13 @@ app = FastAPI(title="Rapid AID API")
 app.include_router(accounts_router)
 app.include_router(office_router)
 app.include_router(public_router)
+app.include_router(fleet_router)
+app.include_router(facilities_router)
+app.include_router(road_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[frontend_origin] if frontend_origin else local_frontend_origins,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["Content-Type"],
     allow_credentials=True,
 )

@@ -29,7 +29,9 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=7, max_length=35, pattern=r"^\+?[0-9(). \-]*[0-9][0-9(). \-]*$")]
 Notes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1500)]
-Role = Literal["public", "operator", "admin"]
+Role = Literal["public", "operator", "admin", "facility"]
+facility_cookie = "rapid_aid_facility_session"
+FacilityCookie = Annotated[str | None, Cookie(alias=facility_cookie)]
 SessionCookie = Annotated[str | None, Cookie(alias=cookie_name)]
 
 
@@ -128,7 +130,10 @@ def register(data: Registration) -> None:
 
 
 @router.post("/login")
-def login(data: Credentials, response: Response, token: SessionCookie = None) -> Account:
+def login(data: Credentials, response: Response, token: SessionCookie = None, facility_token: FacilityCookie = None) -> Account:
+    facility_login = data.portal == "facility"
+    if facility_login:
+        token = facility_token
     with SessionLocal.begin() as session:
         user = session.scalar(select(User).where(User.email == data.email))
         try:
@@ -150,18 +155,19 @@ def login(data: Credentials, response: Response, token: SessionCookie = None) ->
 
     response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
-        cookie_name, new_token, max_age=session_seconds, httponly=True, samesite="strict",
+        facility_cookie if facility_login else cookie_name, new_token, max_age=session_seconds, httponly=True, samesite="strict",
         secure=secure_cookies,
     )
     return account
 
 
 @router.get("/me")
-def current_account(response: Response, token: SessionCookie = None) -> Account:
+def current_account(response: Response, token: SessionCookie = None, facility_token: FacilityCookie = None,
+                    portal: Literal["facility"] | None = None) -> Account:
     response.headers["Cache-Control"] = "no-store"
     with SessionLocal() as session:
-        user = signed_in_user(session, token)
-        if user and user.role in ("public", "operator", "admin"):
+        user = signed_in_user(session, facility_token if portal else token)
+        if user and (user.role == "facility") == bool(portal):
             return Account(name=user.name, email=user.email, role=user.role)
     raise HTTPException(status_code=401, detail="Please sign in.")
 
@@ -205,8 +211,11 @@ def current_profile_photo(token: SessionCookie = None) -> Response:
 
 
 @router.post("/logout", status_code=204)
-def logout(response: Response, token: SessionCookie = None) -> None:
+def logout(response: Response, token: SessionCookie = None, facility_token: FacilityCookie = None,
+           portal: Literal["facility"] | None = None) -> None:
+    if portal:
+        token = facility_token
     if token:
         with SessionLocal.begin() as session:
             session.execute(delete(AccountSession).where(AccountSession.token_hash == token_digest(token)))
-    response.delete_cookie(cookie_name, httponly=True, samesite="strict", secure=secure_cookies)
+    response.delete_cookie(facility_cookie if portal else cookie_name, httponly=True, samesite="strict", secure=secure_cookies)

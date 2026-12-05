@@ -1,0 +1,48 @@
+package org.rapidaid.mobile;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import java.io.File;
+import java.io.FileNotFoundException;
+
+/** Exposes just the pending profile photo to the system camera via a temporary URI grant. */
+public final class CaptureProvider extends ContentProvider {
+    static Uri uri(Context context) {
+        return Uri.parse("content://" + context.getPackageName() + ".capture/profile.jpg");
+    }
+
+    private File photo(Uri uri) {
+        if (!uri(getContext()).equals(uri)) throw new IllegalArgumentException("Unknown photo");
+        return new File(getContext().getCacheDir(), "profile.jpg");
+    }
+
+    @Override public boolean onCreate() { return true; }
+    @Override public String getType(Uri uri) { photo(uri); return "image/jpeg"; }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        return ParcelFileDescriptor.open(photo(uri), ParcelFileDescriptor.parseMode(mode));
+    }
+
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
+        File file = photo(uri);
+        String[] names = projection == null ? new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE} : projection;
+        MatrixCursor cursor = new MatrixCursor(names);
+        MatrixCursor.RowBuilder row = cursor.newRow();
+        for (String name : names) {
+            if (OpenableColumns.DISPLAY_NAME.equals(name)) row.add(file.getName());
+            else if (OpenableColumns.SIZE.equals(name)) row.add(file.length());
+            else row.add(null);
+        }
+        return cursor;
+    }
+
+    @Override public Uri insert(Uri u, ContentValues v) { throw new UnsupportedOperationException(); }
+    @Override public int update(Uri u, ContentValues v, String s, String[] a) { throw new UnsupportedOperationException(); }
+    @Override public int delete(Uri u, String s, String[] a) { throw new UnsupportedOperationException(); }
+}

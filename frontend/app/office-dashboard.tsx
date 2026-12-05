@@ -1,13 +1,19 @@
 "use client";
 
+import FacilityApplications from "./facilities/applications";
+import Fleet from "./fleet";
+import IncidentMap from "./incident-map";
+import type { MapArea, MapReport, MapUnit } from "./incident-map";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { categoryLabel, dateTime } from "./report-format";
+import { useApiData } from "./use-api-data";
+import { useState } from "react";
 import type { FormEvent } from "react";
 
-type OfficePage = "overview" | "reports";
+export type OfficePage = "overview" | "reports" | "fleet" | "facilities";
 type ReportStatus = "pending" | "under_review" | "dispatched" | "resolved";
 type Person = { id: number; name: string; email: string; active: boolean; created_at: string };
-type Report = {
+type Report = MapReport & {
   id: number; category: string; severity: string; status: ReportStatus; created_at: string; reporter: string;
   priority: string | null;
 };
@@ -39,54 +45,6 @@ const transitions: Record<ReportStatus, ReportStatus[]> = {
   resolved: ["resolved"],
 };
 
-const categories: Record<string, string> = {
-  medical: "Medical emergency", fire: "Fire fighting", collapse: "Structure collapse",
-  security: "Crime scene", accident: "Road accident", flood: "Flood", wild_animal: "Wild animal attack",
-};
-
-function categoryLabel(category: string) {
-  return categories[category] ?? category.replaceAll("_", " ");
-}
-
-function dateTime(value: string) {
-  return new Date(value.endsWith("Z") || /[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`).toLocaleString();
-}
-
-function useOfficeData<T>(path: string | null, revision = 0, refreshMs = 0) {
-  const [request, setRequest] = useState<{ path: string; revision: number; data?: T; error?: string }>();
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    const endpoint = path;
-    let loading = false;
-
-    async function load() {
-      if (loading || controller.signal.aborted) return;
-      loading = true;
-      try {
-        const response = await fetch(`/api/office/${endpoint}`, { cache: "no-store", signal: controller.signal });
-        if (!response.ok) throw new Error(response.status === 401 ? "Your session has expired. Sign in again." : "Couldn’t load this data. Refresh and try again.");
-        const data: T = await response.json();
-        if (!controller.signal.aborted) setRequest({ path: endpoint, revision, data });
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          setRequest({ path: endpoint, revision, error: error instanceof Error ? error.message : "Request failed." });
-        }
-      } finally {
-        loading = false;
-      }
-    }
-
-    void load();
-    const interval = refreshMs > 0 ? window.setInterval(() => void load(), refreshMs) : undefined;
-    return () => {
-      controller.abort();
-      window.clearInterval(interval);
-    };
-  }, [path, revision, refreshMs]);
-  return request?.path === path && request.revision === revision ? request : undefined;
-}
-
 export default function OfficeDashboard({ page, operator, account, busy, message, onSignOut }: {
   page: OfficePage; operator: boolean; account: { name: string }; busy: boolean; message: string; onSignOut: () => void;
 }) {
@@ -97,6 +55,8 @@ export default function OfficeDashboard({ page, operator, account, busy, message
         <nav aria-label={operator ? "Operations navigation" : "Office navigation"}>
           {!operator && <Link href="/office" aria-current={page === "overview" ? "page" : undefined}>Overview</Link>}
           <Link href={operator ? "/operations" : "/office/reports"} aria-current={page === "reports" ? "page" : undefined}>Emergency reports</Link>
+          {!operator && <Link href="/office/facilities" aria-current={page === "facilities" ? "page" : undefined}>Facilities</Link>}
+          <Link href={operator ? "/operations/fleet" : "/office/fleet"} aria-current={page === "fleet" ? "page" : undefined}>Fleet</Link>
         </nav>
         <div className="office-account">
           <span>{account.name}</span>
@@ -105,14 +65,17 @@ export default function OfficeDashboard({ page, operator, account, busy, message
       </aside>
       <div className="office-content">
         {message && <p className="form-error" role="alert">{message}</p>}
-        {page === "overview" ? <OfficeOverview /> : <OfficeReports operator={operator} />}
+        {page === "overview" && <OfficeOverview />}
+        {page === "facilities" && !operator && <FacilityApplications />}
+        {page === "reports" && <OfficeReports operator={operator} />}
+        {page === "fleet" && <Fleet operator={operator} />}
       </div>
     </main>
   );
 }
 
 function OfficeOverview() {
-  const overview = useOfficeData<Overview>("overview", 0, 15_000);
+  const overview = useApiData<Overview>("/api/office/overview", 0, 15_000);
   const data = overview?.data;
   return (
     <>
@@ -159,8 +122,8 @@ function UserDirectory() {
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
-  const people = useOfficeData<List<Person>>(`users?offset=${offset}&search=${encodeURIComponent(search)}`);
-  const details = useOfficeData<UserDetails>(selected === null ? null : `users/${selected}`);
+  const people = useApiData<List<Person>>(`/api/office/users?offset=${offset}&search=${encodeURIComponent(search)}`);
+  const details = useApiData<UserDetails>(selected === null ? null : `/api/office/users/${selected}`);
   const person = details?.data;
 
   return (
@@ -236,9 +199,11 @@ function OfficeReports({ operator }: { operator: boolean }) {
   const [revision, setRevision] = useState(0);
   const query = new URLSearchParams({ offset: String(offset) });
   if (status) query.set("status", status);
-  const reports = useOfficeData<List<Report>>(`reports?${query}`, revision);
+  const reports = useApiData<List<Report>>(`/api/office/reports?${query}`, revision);
+  const area = useApiData<MapArea>("/api/map/area", revision);
+  const units = useApiData<MapUnit[]>("/api/units", revision, 15_000);
   const visibleReport = reports?.data?.items.find((report) => report.id === selected);
-  const details = useOfficeData<ReportDetails>(visibleReport ? `reports/${visibleReport.id}` : null, revision);
+  const details = useApiData<ReportDetails>(visibleReport ? `/api/office/reports/${visibleReport.id}` : null, revision);
 
   return (
     <>
@@ -281,6 +246,14 @@ function OfficeReports({ operator }: { operator: boolean }) {
             }} />
           </>
         )}
+      </section>
+      <section className="panel office-section">
+        <h2>Incident map</h2>
+        <p className="panel-copy">Showing incidents on this queue page and simulated unit locations.</p>
+        {area?.error && <p className="form-error" role="alert">{area.error}</p>}
+        {units?.error && <p className="form-error" role="alert">Unit locations unavailable. {units.error}</p>}
+        {area?.data ? <IncidentMap area={area.data} reports={reports?.data?.items} units={units?.data}
+          selectedReport={visibleReport} onSelect={setSelected} /> : !area?.error && <p role="status">Loading map…</p>}
       </section>
       {visibleReport && !details && <p role="status">Loading report details…</p>}
       {details?.error && <p className="form-error" role="alert">{details.error}</p>}

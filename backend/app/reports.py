@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 from .accounts import PublicProfile, SessionCookie, signed_in_user
 from .ai.priority_engine import PriorityDecision, Severity, assess_priority
 from .database import SessionLocal
+from .facility_events import assigned
+from .facility_assignments import assign_facilities
+from .map_area import DEMO_AREA, EAST, NORTH, SOUTH, WEST
 from .models import EmergencyReport, ReportResponse, User, UserProfile
 
 ReportStatus = Literal["pending", "under_review", "dispatched", "resolved"]
@@ -42,14 +45,29 @@ class ReportUpdate(BaseModel):
     note: ReportText
 
 
-class ReportSummary(BaseModel):
+class HistorySummary(BaseModel):
     id: int
     category: Category
     severity: Severity
     priority: Severity | None
     status: ReportStatus
     created_at: datetime
+
+
+class ReportSummary(HistorySummary):
+    latitude: float
+    longitude: float
     reporter: str
+
+
+class HistoryDetail(HistorySummary):
+    description: str
+    affected_people: int
+    immediate_danger: bool
+    latitude: float
+    longitude: float
+    priority_reason: str | None
+    priority_rule_id: str | None
 
 
 class OfficeUser(BaseModel):
@@ -69,10 +87,17 @@ def require_user(session: Session, token: str | None, *roles: str) -> User:
     return user
 
 
+@public_router.get("/map/area")
+def map_area() -> dict[str, float]:
+    return DEMO_AREA
+
+
 @public_router.post("/emergencies", status_code=201)
 def submit_report(data: ReportInput, token: SessionCookie = None) -> dict:
     with SessionLocal.begin() as session:
         owner = require_user(session, token, "public")
+        if not (SOUTH <= data.latitude <= NORTH and WEST <= data.longitude <= EAST):
+            raise HTTPException(status_code=422, detail="Choose a location inside the Islamabad–Rawalpindi demo area.")
         decision = assess_priority(data.severity, data.affected_people, data.immediate_danger)
         report = EmergencyReport(
             owner_id=owner.id,
@@ -83,7 +108,51 @@ def submit_report(data: ReportInput, token: SessionCookie = None) -> dict:
         )
         session.add(report)
         session.flush()
-        return {"id": report.id, "status": report.status}
+        recipients = assign_facilities(session, report)
+        receipt = {"id": report.id, "status": report.status}
+    assigned(recipients)
+    return receipt
+
+
+priority_order = case(
+    {"critical": 0, "high": 1, "medium": 2, "low": 3},
+    value=EmergencyReport.priority,
+    else_=4,
+)
+
+
+def visible_reports(user: User):
+    reports = select(EmergencyReport)
+    if user.role == "public":
+        return reports.where(EmergencyReport.owner_id == user.id)
+    return reports
+
+
+@public_router.get("/emergencies")
+def report_history(
+    offset: Annotated[int, Field(ge=0)] = 0,
+    token: SessionCookie = None,
+) -> dict:
+    with SessionLocal() as session:
+        user = require_user(session, token, "public", "operator")
+        reports = visible_reports(user)
+        if user.role == "operator":
+            reports = reports.order_by(priority_order)
+        rows = session.scalars(reports.order_by(EmergencyReport.id.desc()).offset(offset).limit(21)).all()
+        return {
+            "items": [HistorySummary.model_validate(row, from_attributes=True) for row in rows[:20]],
+            "more": len(rows) > 20,
+        }
+
+
+@public_router.get("/emergencies/{report_id}")
+def history_detail(report_id: int, token: SessionCookie = None) -> HistoryDetail:
+    with SessionLocal() as session:
+        user = require_user(session, token, "public", "operator")
+        report = session.scalar(visible_reports(user).where(EmergencyReport.id == report_id))
+        if report is None:
+            raise HTTPException(status_code=404, detail="Report not found.")
+        return HistoryDetail.model_validate(report, from_attributes=True)
 
 
 @public_router.post("/ai/priority")
@@ -151,15 +220,11 @@ def list_reports(
         require_user(session, token, "admin", "operator")
         reports = select(
             EmergencyReport.id, EmergencyReport.category, EmergencyReport.severity, EmergencyReport.status,
-            EmergencyReport.priority, EmergencyReport.created_at, User.name.label("reporter"),
+            EmergencyReport.priority, EmergencyReport.created_at, EmergencyReport.latitude, EmergencyReport.longitude,
+            User.name.label("reporter"),
         ).join(User, EmergencyReport.owner_id == User.id)
         if status:
             reports = reports.where(EmergencyReport.status == status)
-        priority_order = case(
-            {"critical": 0, "high": 1, "medium": 2, "low": 3},
-            value=EmergencyReport.priority,
-            else_=4,
-        )
         rows = session.execute(
             reports.order_by(priority_order, EmergencyReport.id.desc()).offset(offset).limit(21)
         ).mappings().all()

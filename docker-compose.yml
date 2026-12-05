@@ -1,0 +1,35 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      FRONTEND_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
+      RAPID_AID_SECURE_COOKIES: "1"
+      RAPID_AID_DB_PATH: /data/rapid_aid.sqlite3
+    volumes:
+      - rapid_data:/data
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        RAPID_AID_API_URL: http://backend:8000
+    environment:
+      RAPID_AID_API_URL: http://backend:8000
+    depends_on:
+      - backend
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+volumes:
+  rapid_data:
+  caddy_data:
+  caddy_config:

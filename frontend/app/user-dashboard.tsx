@@ -2,6 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import IncidentMap, { insideArea } from "./incident-map";
+import type { MapArea, Point } from "./incident-map";
+import { useApiData } from "./use-api-data";
+import { androidPortal, requestAndroidLocation } from "./android-location";
+import ReportHistory from "./report-history";
 
 const tabs = [
   { id: "home", label: "Home", icon: "⌂" },
@@ -30,14 +35,14 @@ type Tab = typeof tabs[number]["id"];
 type EmergencyType = typeof emergencyTypes[number];
 type LocationResult =
   | { status: "idle" | "checking" | "blocked" | "unavailable" | "unsupported" }
-  | { status: "ready"; coordinates?: GeolocationCoordinates };
+  | { status: "ready"; coordinates?: Point };
 
 const locationMessages: Record<LocationResult["status"], string> = {
   idle: "Allow location to help locate an emergency when you report it.",
   checking: "Getting your location…",
-  blocked: "Turn on location services and allow Rapid AID to use your location in your browser’s site settings. Then try again.",
+  blocked: "Turn on location services and allow Rapid AID to use your location in the app or browser settings. Then try again.",
   unavailable: "Your location couldn’t be found. Turn on location services in your device settings, then try again.",
-  unsupported: "Location is unavailable on this page. On your phone, open Rapid AID using its secure HTTPS link.",
+  unsupported: "This browser needs HTTPS for device location. Use the Rapid AID User app on Wi-Fi, or tap your location on the map.",
   ready: "Location access is on.",
 };
 
@@ -47,6 +52,13 @@ function useCurrentLocation(promptOnMount?: boolean) {
 
   function locate() {
     const attempt = ++request.current;
+    if (androidPortal()) {
+      setLocation({ status: "checking" });
+      void requestAndroidLocation().then(result => {
+        if (attempt === request.current) setLocation(result);
+      });
+      return;
+    }
     if (!window.isSecureContext || !navigator.geolocation) {
       setLocation({ status: "unsupported" });
       return;
@@ -70,7 +82,7 @@ function useCurrentLocation(promptOnMount?: boolean) {
 
   useEffect(() => {
     const attempt = request.current;
-    if (promptOnMount) {
+    if (promptOnMount && !androidPortal()) {
       queueMicrotask(() => {
         if (attempt === request.current) locate();
       });
@@ -97,14 +109,22 @@ export default function UserDashboard({ account, promptLocation, busy, message, 
   const [tab, setTab] = useState<Tab>("home");
   const [emergency, setEmergency] = useState<EmergencyType | null>(null);
   const [reportId, setReportId] = useState<number | null>(null);
+  const [lastSubmitted, setLastSubmitted] = useState<number | null>(null);
   const [reportError, setReportError] = useState("");
   const [sending, setSending] = useState(false);
   const settingsLocation = useCurrentLocation(promptLocation);
   const reportLocation = useCurrentLocation();
+  const [picked, setPicked] = useState<Point>();
+  const [mapRevision, setMapRevision] = useState(0);
+  const area = useApiData<MapArea>(emergency ? "/api/map/area" : null, mapRevision);
+  const device = reportLocation.location.status === "ready" ? reportLocation.location.coordinates : undefined;
+  const location = picked ?? device;
+  const validPoint = location && area?.data && insideArea(location, area.data) ? location : undefined;
   const dialog = useRef<HTMLDialogElement>(null);
 
   function closeReport() {
     reportLocation.reset();
+    setPicked(undefined);
     setEmergency(null);
     setReportId(null);
     setReportError("");
@@ -112,8 +132,8 @@ export default function UserDashboard({ account, promptLocation, busy, message, 
 
   async function submitReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!emergency || reportLocation.location.status !== "ready" || !reportLocation.location.coordinates) return;
-    const { latitude, longitude } = reportLocation.location.coordinates;
+    if (!emergency || !validPoint || sending) return;
+    const { latitude, longitude } = validPoint;
     const form = new FormData(event.currentTarget);
     setSending(true);
     setReportError("");
@@ -131,9 +151,17 @@ export default function UserDashboard({ account, promptLocation, busy, message, 
           longitude,
         }),
       });
-      if (!response.ok) throw new Error("Report submission failed");
+      if (!response.ok) {
+        const failure = await response.json();
+        if (typeof failure.detail === "string") {
+          setReportError(failure.detail);
+          return;
+        }
+        throw new Error("Report submission failed");
+      }
       const receipt: { id: number } = await response.json();
       setReportId(receipt.id);
+      setLastSubmitted(receipt.id);
     } catch {
       setReportError("We couldn’t submit your report. Check the details and try again.");
     } finally {
@@ -146,14 +174,20 @@ export default function UserDashboard({ account, promptLocation, busy, message, 
       <main className="frame user-dashboard">
         {tab === "home" && (
           <section className="dashboard-home">
-            <div className="dashboard-greeting">
-              <p className="simulation-label">Emergency response simulation</p>
-              <h1>Is everything okay, {account.name}?</h1>
+            <div className="dashboard-greeting response-banner">
+              <p className="simulation-label">Rapid AID · Emergency simulation</p>
+              <h1>Welcome, {account.name}</h1>
+              <p>Report an incident in Islamabad or Rawalpindi and follow the response below.</p>
+              <button type="button" className="report-button" onClick={() => dialog.current?.showModal()}>
+                <span className="report-icon" aria-hidden="true">!</span> Report an emergency
+              </button>
+              <a className="map-credit" href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>
             </div>
-            <button type="button" className="report-button" onClick={() => dialog.current?.showModal()}>
-              <span className="report-icon" aria-hidden="true">!</span>
-              Report an emergency
-            </button>
+            <div className="home-actions">
+              <button type="button" onClick={() => setTab("contacts")}><strong>Emergency contacts</strong><span>Open the phone directory ↗</span></button>
+              <button type="button" onClick={() => setTab("settings")}><strong>Location access</strong><span>Check device permissions →</span></button>
+            </div>
+            <ReportHistory key={lastSubmitted} />
           </section>
         )}
 
@@ -225,32 +259,35 @@ export default function UserDashboard({ account, promptLocation, busy, message, 
           ) : emergency ? (
             <div className="selected-emergency">
               <h3><span aria-hidden="true">{emergency.icon}</span> {emergency.label}</h3>
+              <p className="dashboard-caption">Choose a point inside the outlined Islamabad–Rawalpindi demo area. With a keyboard, pan with the arrow keys and press Enter to select the map center.</p>
+              {area?.data ? <IncidentMap area={area.data} point={validPoint} onPick={point => {
+                reportLocation.reset();
+                setReportError("");
+                setPicked(point);
+              }} /> : area?.error ? <p role="alert">{area.error} <button type="button" className="text-button" onClick={() => setMapRevision(value => value + 1)}>Retry</button></p>
+                : <p role="status">Loading demo area…</p>}
               <div className="location-result" role="status">
-                {reportLocation.location.status === "ready" && reportLocation.location.coordinates ? (
-                  <>
-                    <strong>Location found</strong>
-                    <p>{reportLocation.location.coordinates.latitude.toFixed(5)}, {reportLocation.location.coordinates.longitude.toFixed(5)}</p>
-                  </>
-                ) : <p>{locationMessages[reportLocation.location.status]}</p>}
+                {validPoint ? <>Selected location · {validPoint.latitude.toFixed(5)}, {validPoint.longitude.toFixed(5)}</>
+                  : location && area?.data ? "That location is outside the Islamabad–Rawalpindi demo area. Choose a point inside the outline."
+                  : reportLocation.location.status !== "idle" && locationMessages[reportLocation.location.status]}
               </div>
-              {reportLocation.location.status !== "ready" && reportLocation.location.status !== "checking" && (
-                <button className="button primary" type="button" onClick={reportLocation.locate}>Try location again</button>
-              )}
-              {reportLocation.location.status === "ready" && reportLocation.location.coordinates && (
-                <form className="account-form report-form" onSubmit={submitReport}>
-                  <label>What happened?<textarea name="description" rows={3} maxLength={2000} required /></label>
-                  <label>Severity<select name="severity" defaultValue="medium">
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="critical">Critical</option>
-                  </select></label>
-                  <label>People affected<input name="affected_people" type="number" inputMode="numeric" min={0} max={1000000} defaultValue={1} required /></label>
-                  <label className="report-checkbox"><input name="immediate_danger" type="checkbox" /> Someone is in immediate danger</label>
-                  {reportError && <p className="form-error" role="alert">{reportError}</p>}
-                  <button className="button primary" type="submit" disabled={sending}>{sending ? "Submitting…" : "Submit simulation report"}</button>
-                </form>
-              )}
+              <button className="button secondary" type="button" disabled={sending || reportLocation.location.status === "checking"} onClick={() => {
+                setPicked(undefined);
+                reportLocation.locate();
+              }}>Use my location</button>
+              <form className="account-form report-form" onSubmit={submitReport}>
+                <label>What happened?<textarea name="description" rows={3} maxLength={2000} required /></label>
+                <label>Severity<select name="severity" defaultValue="medium">
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="critical">Critical</option>
+                </select></label>
+                <label>People affected<input name="affected_people" type="number" inputMode="numeric" min={0} max={1000000} defaultValue={1} required /></label>
+                <label className="report-checkbox"><input name="immediate_danger" type="checkbox" /> Someone is in immediate danger</label>
+                {reportError && <p className="form-error" role="alert">{reportError}</p>}
+                <button className="button primary" type="submit" disabled={sending || !validPoint}>{sending ? "Submitting…" : "Submit simulation report"}</button>
+              </form>
               <button className="text-button" type="button" disabled={sending} onClick={closeReport}>Choose another type</button>
             </div>
           ) : (
@@ -258,10 +295,7 @@ export default function UserDashboard({ account, promptLocation, busy, message, 
               <p className="dashboard-caption">Choose the type of emergency.</p>
               <div className="emergency-grid">
                 {emergencyTypes.map((type) => (
-                  <button className="emergency-option" type="button" key={type.label} onClick={() => {
-                    setEmergency(type);
-                    reportLocation.locate();
-                  }}>
+                  <button className="emergency-option" type="button" key={type.label} onClick={() => setEmergency(type)}>
                     <span aria-hidden="true">{type.icon}</span>
                     {type.label}
                   </button>

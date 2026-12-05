@@ -19,6 +19,7 @@ export default function Home() {
         <div className="signal-mark">+</div>
       </div>
       <footer className="welcome-footer">
+        <Link className="office-link" href="/facilities">Facility portal</Link>
         <Link className="office-link" href="/office">Office</Link>
       </footer>
     </main>

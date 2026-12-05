@@ -710,3 +710,88 @@ a.secondary:hover { background: var(--interactive); }
   .office-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .office-response-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
+
+.incident-map { height: clamp(15rem, 40vh, 26rem); width: 100%; border-radius: .65rem; isolation: isolate; }
+.incident-pin, .unit-pin { display: grid; place-items: center; border: 2px solid white; color: white; font: bold 16px/1 sans-serif; box-shadow: 0 1px 4px #0006; }
+.incident-pin { border-radius: 50%; background: #a42623; }
+.unit-pin { border-radius: 4px; background: #155d80; }
+.map-legend, .map-legend span { display: flex; flex-wrap: wrap; align-items: center; }
+.map-legend { gap: .5rem 1rem; margin-block: .5rem; font-size: .85rem; }
+.map-legend span { gap: .35rem; }
+.map-legend b { width: 1.25rem; height: 1.25rem; }
+.map-legend i { width: 1.4rem; border-top: 2px dashed #035c60; }
+.tile-error { color: var(--muted); margin-block: .4rem; font-size: .875rem; }
+
+.fleet-fields { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
+.fleet-actions, .office-response-form .fleet-active { display: flex; align-items: center; gap: .6rem; }
+.fleet-active input { min-height: auto; }
+
+.facility-site { min-height: calc(100dvh - 4rem); display: flex; flex-direction: column; }
+.facility-footer { margin-top: auto; padding-block: .75rem 1rem; display: flex; justify-content: space-between; gap: 1rem; }
+.facility-welcome { flex: 1; display: grid; align-content: center; gap: 1.5rem; padding-block: 2rem; }
+.facility-map-art {
+  min-height: 13rem; position: relative; border-radius: 1.25rem; overflow: hidden; isolation: isolate;
+  display: grid; place-items: center; background: #113f36 url("/twin-city-portal.webp") center / cover;
+}
+.facility-map-symbol { display: grid; place-items: center; width: 3.5rem; height: 3.5rem; border-radius: 1rem;
+  background: #d4f5db; color: #154b3a; font-size: 2.8rem; font-weight: 750; line-height: 1; box-shadow: 0 0 0 .6rem #b2dfb944; }
+.facility-map-art figcaption { position: absolute; inset: auto 0 0; display: flex; flex-wrap: wrap; align-items: end;
+  justify-content: space-between; gap: .4rem; padding: 2rem 1rem .75rem; background: linear-gradient(transparent,#092e26); color: white; }
+.facility-map-art figcaption a { font-size: .8rem; text-decoration: underline; }
+.facility-register, .facility-workspace { padding-block: clamp(1.5rem,5vw,3rem); overflow-wrap: anywhere; }
+.facility-workspace { max-width: 55rem; }
+.facility-form-grid { display: grid; gap: 1.5rem; align-items: start; }
+.facility-form-grid fieldset { margin: 0 !important; }
+.facility-form-grid legend { margin-bottom: .8rem; }
+.facility-card { margin-block: .8rem; overflow-wrap: anywhere; }
+.facility-card .simulation-label { margin: 0; text-transform: capitalize; }
+.facility-controls, .facility-alert-head { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.facility-controls { margin-block-start: 1rem; }
+.facility-alert-head { justify-content: space-between; margin-bottom: .5rem; }
+.facility-alert-head time { color: var(--muted); font-size: .875rem; }
+.facility-route { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1rem; display: grid; gap: .55rem; }
+.facility-route h3 { font-weight: 700; }
+.facility-site .portal-heading .button { margin-top: 1.25rem; }
+@media (min-width: 48rem) {
+  .facility-welcome { grid-template-columns: 1.1fr 1fr; align-items: center; gap: 2.75rem; padding-block: 3rem; }
+  .facility-map-art { min-height: clamp(23rem,45vw,33rem); }
+  .facility-form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 30rem) {
+  .facility-controls .button { width: 100%; }
+  .facility-register .panel { padding: .9rem; }
+}
+.map-city-controls { position: absolute; z-index: 800; top: .6rem; right: .5rem; display: flex; flex-wrap: wrap; gap: .25rem; }
+.map-city-controls button { background: var(--surface); color: var(--ink); padding: .35rem .55rem; min-height: 44px;
+  font: 650 .875rem/1.2 system-ui, sans-serif; cursor: pointer; border-radius: .45rem; border: 1px solid var(--control-border); }
+
+.response-banner {
+  padding: clamp(1.3rem, 4vw, 2.6rem);
+  border-radius: 1.2rem;
+  border: 1px solid #376b59;
+  background: linear-gradient(100deg, #113f35 25%, #123e34cc 65%, #11392d55), #154e40 url("/twin-city-portal.webp") right center / cover;
+  color: #fff;
+}
+.response-banner .simulation-label { color: #c1efd0; }
+.response-banner h1 { color: #fff; margin: .5rem 0; }
+.response-banner p:not(.simulation-label) { color: #dcf0e7; max-width: 41ch; }
+.response-banner .report-button { width: fit-content; padding-inline: 1.25rem; min-height: 3rem; margin-top: 1.25rem; }
+.station-banner { background-image: linear-gradient(105deg, #16394a 25%, #103b44bc), url("/twin-city-portal.webp"); align-items: start; }
+.station-banner .text-button { color: #ecfaf5; }
+.home-actions, .inbox-totals, .station-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0; }
+.home-actions button, .inbox-totals > div {
+  text-align: start; padding: 1rem; display: grid; gap: .3rem; border: 1px solid var(--border);
+  background: var(--surface); border-radius: .85rem;
+}
+.home-actions button { cursor: pointer; }
+.home-actions button:hover { background: var(--interactive); }
+.home-actions span, .inbox-totals span, .station-details dt { color: var(--muted); font-size: .85rem; }
+.inbox-totals strong { color: var(--accent); font-size: 1.8rem; line-height: 1; }
+.station-details dd { white-space: pre-line; }
+.facility-form-grid fieldset { border-top: 1px solid var(--border); padding-top: .7rem; align-content: start; }
+@media (max-width: 32rem) {
+  .station-details { grid-template-columns: 1fr; }
+  .home-actions, .inbox-totals { gap: .5rem; }
+  .home-actions button, .inbox-totals > div { padding: .8rem; }
+}
+.response-banner .map-credit { display: inline-block; margin-top: .8rem; font-size: .7rem; color: #c3ddd1; text-decoration: underline; }

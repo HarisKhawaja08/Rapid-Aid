@@ -5,9 +5,10 @@ import { useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import SignupPhoto, { encodePhoto } from "./signup-photo";
 import UserDashboard from "./user-dashboard";
-import OfficeDashboard from "./office-dashboard";
+import FacilityInbox from "./facilities/inbox";
+import OfficeDashboard, { type OfficePage } from "./office-dashboard";
 
-type Portal = "public" | "operator" | "admin";
+type Portal = "public" | "operator" | "admin" | "facility";
 type Account = { name: string; email: string; role: Portal };
 
 const accountFieldLabels: Record<string, string> = {
@@ -25,7 +26,7 @@ const accountFieldLabels: Record<string, string> = {
   photo_base64: "Profile photo",
 };
 
-function validationMessage(detail: unknown): string {
+export function validationMessage(detail: unknown): string {
   if (typeof detail === "string" && detail) return detail;
   const messages = Array.isArray(detail) ? detail.flatMap((issue: unknown) => {
     if (!issue || typeof issue !== "object" || !("msg" in issue) || typeof issue.msg !== "string") return [];
@@ -47,7 +48,7 @@ async function accountRequest(path: string, payload?: object) {
   });
 }
 
-export default function AccountPortal({ portal, officePage = "overview" }: { portal: Portal; officePage?: "overview" | "reports" }) {
+export default function AccountPortal({ portal, officePage = "overview" }: { portal: Portal; officePage?: OfficePage }) {
   const staff = portal !== "public";
   const operator = portal === "operator";
   const [account, setAccount] = useState<Account | null>(null);
@@ -70,7 +71,7 @@ export default function AccountPortal({ portal, officePage = "overview" }: { por
 
     readMode();
     window.addEventListener("hashchange", readMode);
-    accountRequest("me")
+    accountRequest(portal === "facility" ? "me?portal=facility" : "me")
       .then(async (response) => {
         if (!response.ok && response.status !== 401) throw new Error("Account service unavailable");
         if (!response.ok) return;
@@ -146,7 +147,7 @@ export default function AccountPortal({ portal, officePage = "overview" }: { por
     setBusy(true);
     setMessage("");
     try {
-      const response = await accountRequest("logout", {});
+      const response = await accountRequest(portal === "facility" ? "logout?portal=facility" : "logout", {});
       if (!response.ok) throw new Error("Sign-out failed");
       setAccount(null);
       setPromptLocation(false);
@@ -158,18 +159,20 @@ export default function AccountPortal({ portal, officePage = "overview" }: { por
   }
 
   if (loading) {
-    return <main className="frame portal"><p role="status">Opening {operator ? "Operations" : staff ? "Office" : "your account"}…</p></main>;
+    return <main className="frame portal"><p role="status">Opening {portal === "facility" ? "the facility portal" : operator ? "Operations" : staff ? "Office" : "your account"}…</p></main>;
   }
 
   if (account?.role === "public") {
     return <UserDashboard account={account} promptLocation={promptLocation} busy={busy} message={message} onSignOut={signOut} />;
   }
 
+  if (account?.role === "facility") return <FacilityInbox busy={busy} onSignOut={signOut} message={message} />;
+
   if (account) {
-    return <OfficeDashboard page={operator ? "reports" : officePage} operator={operator} account={account} busy={busy} message={message} onSignOut={signOut} />;
+    return <OfficeDashboard page={operator && officePage === "overview" ? "reports" : officePage} operator={operator} account={account} busy={busy} message={message} onSignOut={signOut} />;
   }
 
-  const heading = operator ? "Operator sign-in" : staff ? "Office sign-in" : signup ? "Create your account" : "Sign in";
+  const heading = portal === "facility" ? "Facility sign in" : operator ? "Operator sign-in" : staff ? "Office sign-in" : signup ? "Create your account" : "Sign in";
 
   return (
     <main className="frame portal">
@@ -190,7 +193,7 @@ export default function AccountPortal({ portal, officePage = "overview" }: { por
           {busy ? "Please wait…" : signup ? "Create account" : "Sign in"}
         </button>
       </form>
-      {staff ? (
+      {portal === "facility" ? <p className="switch-mode"><Link href="/facilities/register">Register a facility</Link></p> : staff ? (
         <p className="switch-mode">
           <Link href={operator ? "/office" : "/operations"}>{operator ? "Office sign-in" : "Operator sign-in"}</Link>
         </p>
@@ -204,7 +207,7 @@ export default function AccountPortal({ portal, officePage = "overview" }: { por
   );
 }
 
-function CredentialsFields({ signup }: { signup: boolean }) {
+export function CredentialsFields({ signup }: { signup: boolean }) {
   const [showPassword, setShowPassword] = useState(false);
   const passwordId = useId();
   const passwordHintId = `${passwordId}-hint`;

@@ -1,11 +1,12 @@
 """Initialize and upgrade the local SQLite database."""
 
 from sqlalchemy import Table, or_, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 
 from .ai.priority_engine import assess_priority
 from .database import Base, database_path, engine
-from .models import AccountSession, EmergencyReport, ProfilePhoto, ReportResponse, User, UserProfile
+from .models import EmergencyReport, EmergencyUnit, ReportResponse, User
 
 
 def rebuild_table(connection: Connection, table: Table) -> None:
@@ -21,6 +22,11 @@ def rebuild_table(connection: Connection, table: Table) -> None:
 
 
 def upgrade(connection: Connection) -> None:
+    user_schema = connection.exec_driver_sql(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'"
+    ).scalar_one_or_none()
+    if user_schema and "'facility'" not in user_schema:
+        rebuild_table(connection, User.__table__)
     reports = EmergencyReport.__table__
     responses = ReportResponse.__table__
     schema = connection.exec_driver_sql(
@@ -38,10 +44,27 @@ def upgrade(connection: Connection) -> None:
     if any(row.table == "emergency_reports_previous" for row in response_keys):
         rebuild_table(connection, responses)
 
-    Base.metadata.create_all(
-        connection,
-        tables=[User.__table__, reports, UserProfile.__table__, ProfilePhoto.__table__, AccountSession.__table__, responses],
-    )
+    Base.metadata.create_all(connection)
+    if "registration_details" not in {row.name for row in connection.exec_driver_sql("PRAGMA table_info(facilities)")}:
+        connection.exec_driver_sql("ALTER TABLE facilities ADD COLUMN registration_details JSON")
+
+    # Seed once so later upgrades preserve names, positions and availability edited in Office.
+    if connection.exec_driver_sql("PRAGMA user_version").scalar_one() < 1:
+        connection.execute(insert(EmergencyUnit).on_conflict_do_nothing(index_elements=["name"]), [
+            {"name": "AMB-01", "unit_type": "ambulance", "latitude": 33.653, "longitude": 72.998},
+            {"name": "FIRE-01", "unit_type": "fire_truck", "latitude": 33.646, "longitude": 73.010},
+            {"name": "RES-01", "unit_type": "rescue", "latitude": 33.640, "longitude": 72.987},
+            {"name": "POL-01", "unit_type": "police", "latitude": 33.660, "longitude": 73.014},
+            {"name": "AMB-02", "unit_type": "ambulance", "latitude": 33.641, "longitude": 73.019},
+            {"name": "AMB-03", "unit_type": "ambulance", "latitude": 33.662, "longitude": 72.979},
+            {"name": "AMB-04", "unit_type": "ambulance", "latitude": 33.633, "longitude": 72.997},
+            {"name": "FIRE-02", "unit_type": "fire_truck", "latitude": 33.668, "longitude": 73.021},
+            {"name": "FIRE-03", "unit_type": "fire_truck", "latitude": 33.636, "longitude": 72.978},
+            {"name": "RES-02", "unit_type": "rescue", "latitude": 33.657, "longitude": 73.026},
+            {"name": "RES-03", "unit_type": "rescue", "latitude": 33.649, "longitude": 72.977},
+            {"name": "POL-02", "unit_type": "police", "latitude": 33.634, "longitude": 73.009},
+        ])
+        connection.exec_driver_sql("PRAGMA user_version = 1")
 
     unassessed = connection.execute(
         select(

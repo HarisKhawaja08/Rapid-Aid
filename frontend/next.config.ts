@@ -7,9 +7,12 @@ const apiUrl = (
 const config: NextConfig = {
   async rewrites() {
     return [
+      { source: "/api/facilities/:path*", destination: `${apiUrl}/facilities/:path*` },
       { source: "/api/account/:path*", destination: `${apiUrl}/auth/:path*` },
       { source: "/api/office/:path*", destination: `${apiUrl}/office/:path*` },
-      { source: "/api/emergencies", destination: `${apiUrl}/emergencies` },
+      { source: "/api/map/:path*", destination: `${apiUrl}/map/:path*` },
+      { source: "/api/units/:path*", destination: `${apiUrl}/units/:path*` },
+      { source: "/api/emergencies/:path*", destination: `${apiUrl}/emergencies/:path*` },
     ];
   },
 };

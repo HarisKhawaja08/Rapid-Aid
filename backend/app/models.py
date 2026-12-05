@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary, String, Text, func, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, JSON, LargeBinary, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .database import Base
@@ -9,7 +9,7 @@ from .database import Base
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
-        CheckConstraint("role IN ('public', 'operator', 'admin')", name="valid_user_role"),
+        CheckConstraint("role IN ('public', 'operator', 'admin', 'facility')", name="valid_user_role"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -103,3 +103,56 @@ class AccountSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     expires_at: Mapped[int] = mapped_column(index=True)
+
+
+class EmergencyUnit(Base):
+    __tablename__ = "emergency_units"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    unit_type: Mapped[str] = mapped_column(String(16))
+    latitude: Mapped[float]
+    longitude: Mapped[float]
+    status: Mapped[str] = mapped_column(String(16), server_default="available")
+    active: Mapped[bool] = mapped_column(server_default=text("1"))
+    speed_kmh: Mapped[float] = mapped_column(server_default=text("40"))
+
+
+class Dispatch(Base):
+    __tablename__ = "dispatches"
+    __table_args__ = (
+        CheckConstraint("status IN ('assigned', 'en_route', 'arrived', 'completed', 'cancelled')", name="valid_dispatch_status"),
+        Index("one_active_dispatch_per_unit", "unit_id", unique=True,
+              sqlite_where=text("status IN ('assigned', 'en_route', 'arrived')")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    unit_id: Mapped[int] = mapped_column(ForeignKey("emergency_units.id", ondelete="RESTRICT"))
+    report_id: Mapped[int] = mapped_column(ForeignKey("emergency_reports.id", ondelete="RESTRICT"))
+    status: Mapped[str] = mapped_column(String(16), server_default="assigned")
+
+
+class Facility(Base):
+    __tablename__ = "facilities"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'approved', 'declined')"),
+        CheckConstraint("kind IN ('ambulance', 'fire_truck', 'police', 'rescue')"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    registration_details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    phone: Mapped[str] = mapped_column(String(35))
+    latitude: Mapped[float]
+    longitude: Mapped[float]
+    status: Mapped[str] = mapped_column(String(12), server_default="pending")
+
+
+class FacilityAlert(Base):
+    __tablename__ = "facility_alerts"
+
+    facility_id: Mapped[int] = mapped_column(ForeignKey("facilities.user_id"), primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("emergency_reports.id"), primary_key=True)
+    distance_m: Mapped[float]
+    route: Mapped[list] = mapped_column(JSON)
+    acknowledged: Mapped[bool] = mapped_column(server_default=text("0"))
